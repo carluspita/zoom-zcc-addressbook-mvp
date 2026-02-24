@@ -9,6 +9,7 @@ DEFAULT_CONFIG = {
     "dummy_keywords": ["test", "duplicate"],
     "last_excel_path": "",
     "default_dry_run": True,
+    "preserve_existing_second_phone_on_update": True,
 }
 
 

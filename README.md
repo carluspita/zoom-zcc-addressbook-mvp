@@ -1,109 +1,69 @@
-# Zoom Contact Center Address Book MVP (Desktop GUI)
+# Zoom ZCC Address Book MVP (Windows-friendly)
 
-Windows-friendly Python MVP to manage Zoom Contact Center address book contacts from an Excel file.
+Python desktop app (Tkinter) to manage **Zoom Contact Center Address Book contacts** using an Excel file.
 
 ## What it does
-- Read contacts from Excel (`.xlsx`)
-- Load Zoom Contact Center address books into a dropdown
-- Pull existing contacts from the selected address book
-- Create missing contacts
-- Update matching contacts (Excel values take precedence for non-empty fields)
-- Skip dummy/test contacts by keyword
-- Delete contacts by keyword (with Dry Run support)
-- Generate CSV logs for every run
+- Reads contacts from Excel
+- Pulls existing contacts from a selected Zoom Contact Center address book
+- Builds a **preview** (no changes applied yet)
+- Uses **Account Number** as the **only auto-match key** for Create vs Update
+- Creates new contacts / updates existing contacts (Excel data wins)
+- Flags soft conflicts for manual review (name/email/phone related but account mismatch)
+- Skips dummy/test contacts and rows missing Account Number (safe behavior)
+- Supports optional second phone + label/type if columns exist
+- Deletes contacts by keyword from the selected address book
+- Generates CSV logs/reports under `logs/`
 
-## Tech stack
-- Python
-- Tkinter GUI
-- `pandas` + `openpyxl`
-- `requests`
-- `python-dotenv`
+## Auth (Server-to-Server OAuth)
+Use environment variables in a local `.env` file (do not commit):
 
-## Setup
-1. Create and activate a virtual environment
-2. Install dependencies:
-   ```bash
-   pip install -r requirements.txt
-   ```
-3. Copy `.env.example` to `.env` and fill in your Zoom Server-to-Server OAuth credentials:
-   - `ZOOM_ACCOUNT_ID`
-   - `ZOOM_CLIENT_ID`
-   - `ZOOM_CLIENT_SECRET`
+- `ZOOM_ACCOUNT_ID`
+- `ZOOM_CLIENT_ID`
+- `ZOOM_CLIENT_SECRET`
 
-### Security note
-If the Zoom client secret was previously exposed, **rotate it immediately** in the Zoom Marketplace app credentials and update `.env`.
-
-## Run
+## Quick start
 ```bash
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+copy .env.example .env
 python app.py
 ```
 
-## GUI usage
-1. Click **Refresh Address Books** (loads collections/units + address books)
-2. Select the target address book
-3. Select the Excel file
-4. Edit dummy/test keywords if needed (e.g. `test, duplicate`)
-5. Keep **Dry Run** ON for first validation
-6. Click **Update Address Book**
-7. Review counters + CSV report in `logs/`
-8. If good, uncheck Dry Run and run again
+## MVP workflow (recommended)
+1. Refresh address books
+2. Select Excel file and address book
+3. Leave **Dry Run** enabled
+4. Click **Update Address Book (Build Preview)**
+5. Review preview grid
+6. Resolve/skip conflicts in the right-side Conflict Review panel
+7. Click **Apply Preview** (still dry run if checkbox enabled)
+8. Uncheck Dry Run and apply for real
 
-### Delete by keyword
-- Enter one or more keywords in the same keyword field
-- Click **Delete Contacts by Keyword**
-- Use Dry Run first
+## Excel mapping (current assumptions)
+Primary columns (sample file):
+- `Account Number` (required for auto-match)
+- `FirstName`
+- `LastName`
+- `NickName` (optional, used in display name formatting)
+- `Email`
+- `MobilePhone`
+- `HomePhone`
+- `Location of Most Recent Visit`
 
-## Excel field mapping (MVP)
-This MVP maps these Excel columns:
-- `FirstName` -> `first_name`
-- `LastName` -> `last_name`
-- `NickName` -> display fallback + dummy filtering only
-- `Email` -> `email`
-- `MobilePhone` -> main phone
-- `HomePhone` -> fallback if `MobilePhone` empty
-- `Location of Most Recent Visit` -> `location` (optional)
-- `Account Number` -> `account_number` (optional)
+Optional second phone support (if any of these exist):
+- Number: `SecondPhone`, `SecondaryPhone`, `Phone2`, `AltPhone`, `AlternatePhone`, `OtherPhone`, `WorkPhone`
+- Label/type: `SecondPhoneLabel`, `SecondPhoneType`, `Phone2Label`, `Phone2Type`, `AltPhoneLabel`, `OtherPhoneLabel`, `WorkPhoneLabel`
 
-Display Name is derived as:
-1. `FirstName + LastName`
-2. else `NickName`
-3. else `Email`
-4. else phone
+## Display Name rule
+- If nickname exists: `FirstName "NickName" LastName`
+- Otherwise: `FirstName LastName`
+- Trims whitespace and avoids double spaces
 
-## Matching logic
-Normalization is applied to:
-- Display Name (trim/lower/collapse spaces)
-- Email (trim/lower)
-- Main phone (digits only)
-
-Decision order:
-1. Match by Display Name
-2. Else match by Email
-3. Else match by Main phone
-
-If matched -> update  
-If no match -> create
-
-## Notes / limitations (MVP)
-- Uses only the main phone for API payloads to keep schema simple and reliable.
-- `location` and `account_number` are sent as optional fields. If your tenant rejects them, the app retries with a minimal payload automatically.
-- Address book API schemas may evolve. Endpoint paths/methods are based on Zoom Contact Center official docs/Postman docs.
-
-## Logs
-Each run writes a CSV report under `logs/`:
-- `sync_YYYYMMDD_HHMMSS.csv`
-- `delete_YYYYMMDD_HHMMSS.csv`
-
-## Unit tests
+## Packaging as EXE (PyInstaller)
 ```bash
-python -m unittest discover -s tests -v
+pyinstaller --noconfirm --onefile --windowed --name zcc-addressbook-mvp app.py
 ```
 
-## Build Windows EXE (PyInstaller)
-### Quick command
-```bash
-pyinstaller --noconfirm --onefile --windowed --name ZoomZCCAddressBookMVP app.py
-```
-
-### Alternative (batch script)
-Use `build_exe.bat`.
+## Security note
+If your Zoom client secret was ever exposed in a chat, screenshot, or repo history, **rotate it immediately** in Zoom Marketplace / App Credentials and update your local `.env`.
