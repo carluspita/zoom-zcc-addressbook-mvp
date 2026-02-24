@@ -5,7 +5,7 @@ from typing import Any, Callable
 
 from matching import normalize_existing_contact
 from models import ContactRecord
-from utils import clean_str
+from utils import clean_str, format_phone_for_zoom, normalize_phone_label
 from zoom_client import ZoomApiError, ZoomHttpClient
 
 
@@ -35,7 +35,6 @@ class ZoomContactCenterApi:
     def __init__(self, http: ZoomHttpClient) -> None:
         self.http = http
 
-    # ---------- Generic helpers ----------
     @staticmethod
     def _raise_for_error(resp, context: str) -> None:
         if resp.status_code >= 400:
@@ -48,7 +47,6 @@ class ZoomContactCenterApi:
             value = data.get(key)
             if isinstance(value, list):
                 return [v for v in value if isinstance(v, dict)]
-        # Fallback: first list of dicts found.
         for _, value in data.items():
             if isinstance(value, list) and (not value or isinstance(value[0], dict)):
                 return value
@@ -61,11 +59,14 @@ class ZoomContactCenterApi:
         params: dict[str, Any] | None = None,
         list_keys: list[str],
         page_size: int = 100,
+        page_progress_cb: Callable[[int, int], None] | None = None,
     ) -> list[dict[str, Any]]:
         all_items: list[dict[str, Any]] = []
         next_page_token = ""
         base_params = dict(params or {})
+        page_num = 0
         while True:
+            page_num += 1
             call_params = dict(base_params)
             call_params["page_size"] = page_size
             if next_page_token:
@@ -76,12 +77,13 @@ class ZoomContactCenterApi:
             data = resp.json() if resp.text else {}
             items = self._extract_list(data, list_keys)
             all_items.extend(items)
+            if page_progress_cb:
+                page_progress_cb(page_num, len(all_items))
             next_page_token = str(data.get("next_page_token") or "").strip()
             if not next_page_token:
                 break
         return all_items
 
-    # ---------- Address books ----------
     def list_address_book_units(self) -> list[AddressBookUnit]:
         raw_units = self._paginate(
             "/contact_center/address_books/units",
@@ -133,29 +135,26 @@ class ZoomContactCenterApi:
         books.sort(key=lambda b: (b.unit_name.lower(), b.address_book_name.lower()))
         return books
 
-    # ---------- Contacts ----------
-    def list_contacts(self, address_book_id: str) -> list[ContactRecord]:
+    def list_contacts(
+        self,
+        address_book_id: str,
+        *,
+        page_progress_cb: Callable[[int, int], None] | None = None,
+    ) -> list[ContactRecord]:
         raw_contacts = self._paginate(
             f"/contact_center/address_books/{address_book_id}/contacts",
             list_keys=["contacts"],
             page_size=100,
+            page_progress_cb=page_progress_cb,
         )
         return [normalize_existing_contact(item, idx + 1) for idx, item in enumerate(raw_contacts)]
 
     def _send_contact_mutation(self, method: str, path: str, payload: dict[str, Any]) -> dict[str, Any]:
-        """
-        Try with full payload first. If Zoom rejects optional fields, retry with a minimal payload.
-        """
         resp = self.http.request(method, path, json_body=payload)
         if resp.status_code < 400:
             return resp.json() if resp.text else {}
 
-        # Fallback with minimal fields only (safer across Zoom schema changes).
-        minimal = {
-            k: v
-            for k, v in payload.items()
-            if k in {"display_name", "first_name", "last_name", "email", "phone_numbers"}
-        }
+        minimal = {k: v for k, v in payload.items() if k in {"display_name", "first_name", "last_name", "email", "phone_numbers"}}
         if minimal != payload:
             resp2 = self.http.request(method, path, json_body=minimal)
             if resp2.status_code < 400:
@@ -165,49 +164,59 @@ class ZoomContactCenterApi:
         return {}
 
     def create_contact(self, address_book_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        return self._send_contact_mutation(
-            "POST",
-            f"/contact_center/address_books/{address_book_id}/contacts",
-            payload,
-        )
+        return self._send_contact_mutation("POST", f"/contact_center/address_books/{address_book_id}/contacts", payload)
 
     def update_contact(self, address_book_id: str, contact_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        return self._send_contact_mutation(
-            "PATCH",
-            f"/contact_center/address_books/{address_book_id}/contacts/{contact_id}",
-            payload,
-        )
+        return self._send_contact_mutation("PATCH", f"/contact_center/address_books/{address_book_id}/contacts/{contact_id}", payload)
 
     def delete_contact(self, address_book_id: str, contact_id: str) -> None:
-        resp = self.http.request(
-            "DELETE",
-            f"/contact_center/address_books/{address_book_id}/contacts/{contact_id}",
-        )
+        resp = self.http.request("DELETE", f"/contact_center/address_books/{address_book_id}/contacts/{contact_id}")
         self._raise_for_error(resp, "Delete contact")
 
-    # ---------- Payload builders ----------
     @staticmethod
-    def build_contact_payload(contact: ContactRecord) -> dict[str, Any]:
+    def build_contact_payload(
+        contact: ContactRecord,
+        existing: ContactRecord | None = None,
+        *,
+        preserve_existing_second_phone_on_update: bool = True,
+    ) -> dict[str, Any]:
         payload: dict[str, Any] = {}
 
-        # Always include display_name if present
         if contact.display_name:
             payload["display_name"] = contact.display_name
-
-        # Include names if present
         if contact.first_name:
             payload["first_name"] = contact.first_name
         if contact.last_name:
             payload["last_name"] = contact.last_name
-
         if contact.email:
             payload["email"] = contact.email
 
-        # MVP uses main phone only to avoid schema complexity around labels/types.
-        if contact.main_phone:
-            payload["phone_numbers"] = [contact.main_phone]
+        main = format_phone_for_zoom(contact.main_phone)
+        second = format_phone_for_zoom(contact.second_phone)
+        second_label = normalize_phone_label(contact.second_phone_label or "other")
 
-        # Optional standard fields (may be rejected in some tenants; fallback logic handles it)
+        if existing and preserve_existing_second_phone_on_update and not second and existing.second_phone:
+            second = format_phone_for_zoom(existing.second_phone)
+            second_label = normalize_phone_label(existing.second_phone_label or "other")
+
+        phone_numbers: list[str] = []
+        phones: list[dict[str, str]] = []
+        seen_numbers: set[str] = set()
+
+        if main:
+            phone_numbers.append(main)
+            phones.append({"number": main, "type": "main"})
+            seen_numbers.add(main)
+        if second and second not in seen_numbers:
+            phone_numbers.append(second)
+            phones.append({"number": second, "type": second_label or "other"})
+            seen_numbers.add(second)
+
+        if phone_numbers:
+            payload["phone_numbers"] = phone_numbers
+            # Keep phones typed entries for tenants that support labeled phone structures.
+            payload["phones"] = phones
+
         if contact.location:
             payload["location"] = contact.location
         if contact.account_number:
